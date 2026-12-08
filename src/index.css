@@ -1,0 +1,73 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Outfit', system-ui, -apple-system, sans-serif;
+  }
+
+  html.text-scale-large {
+    font-size: 112.5%;
+  }
+
+  html.reduce-motion *,
+  html.reduce-motion *::before,
+  html.reduce-motion *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+.vibe-filter-natural {
+  filter: none;
+}
+
+.vibe-filter-jade {
+  filter: contrast(1.06) saturate(1.12) hue-rotate(-8deg);
+}
+
+.vibe-filter-amber {
+  filter: sepia(0.22) contrast(1.08) saturate(1.22) brightness(1.03);
+}
+
+.vibe-filter-noir {
+  filter: grayscale(1) contrast(1.22) brightness(0.98);
+}
+
+.vibe-filter-teal {
+  filter: contrast(1.08) saturate(1.15) brightness(0.97) hue-rotate(8deg);
+}
+
+.vibe-filter-solsticio {
+  filter: saturate(1.28) contrast(1.05) brightness(1.05);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (max-width: 767px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+

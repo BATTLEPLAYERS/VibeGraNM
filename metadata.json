@@ -1,0 +1,6 @@
+{
+  "name": "VibeGraNM",
+  "description": "Red social visual en línea para compartir fotografías, historias efímeras, comentarios y mensajes directos en tiempo real.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
