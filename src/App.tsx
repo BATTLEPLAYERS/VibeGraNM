@@ -33,9 +33,11 @@ import {
 import {
   ADMIN_DISPLAY_NAME,
   DEFAULT_APP_PREFERENCES,
+  isUserCurrentlyBanned,
   OFFICIAL_APP_ICON,
   type ActivityItem,
   type AppPreferences,
+  type ConversationItem,
   type LiveStreamItem,
   type PostItem,
   type StoryItem,
@@ -45,6 +47,7 @@ import {
 import { ActivityView } from './components/ActivityView';
 import { AdminPanelDrawer } from './components/AdminPanelDrawer';
 import { AuthGateView } from './components/AuthGateView';
+import { BannedAccountView } from './components/BannedAccountView';
 import { CreatePostModal } from './components/CreatePostModal';
 import { CreateStoryModal } from './components/CreateStoryModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -53,7 +56,11 @@ import { FeedPostCard } from './components/FeedPostCard';
 import { LiveStudioModal } from './components/LiveStudioModal';
 import { LiveViewerModal } from './components/LiveViewerModal';
 import { MessagesView } from './components/MessagesView';
-import { NotificationToast, playNotificationChime } from './components/NotificationToast';
+import {
+  NotificationToast,
+  playNotificationChime,
+  type IncomingMessageToast,
+} from './components/NotificationToast';
 import { PostDetailModal } from './components/PostDetailModal';
 import { ProfileView } from './components/ProfileView';
 import { StoriesBar } from './components/StoriesBar';
@@ -104,16 +111,24 @@ function VibeGraNMApp() {
   const [likedPostIds, setLikedPostIds] = useState<Set<string>>(new Set());
   const [activityItems, setActivityItems] = useState<ActivityItem[]>([]);
   const [toastActivity, setToastActivity] = useState<ActivityItem | null>(null);
+  const [conversations, setConversations] = useState<ConversationItem[]>([]);
+  const [seenConvTsMap, setSeenConvTsMap] = useState<Record<string, number>>({});
+  const [messageToast, setMessageToast] = useState<IncomingMessageToast | null>(null);
   const [seenStoryIds, setSeenStoryIds] = useState<Set<string>>(new Set());
 
   const seenActivityToastIdsRef = useRef<Set<string>>(new Set());
   const activityHydratedRef = useRef(false);
+  const seenConvVersionsRef = useRef<Map<string, number>>(new Map());
+  const convHydratedRef = useRef(false);
+  const usersListRef = useRef<UserProfile[]>([]);
+  const activeTabRef = useRef<NavTab>(activeTab);
   const soundNotificationsRef = useRef(preferences.soundNotifications);
   const swipeStartRef = useRef<{ x: number; y: number; allowed: boolean } | null>(null);
   const [swipeHintPx, setSwipeHintPx] = useState(0);
 
   const [showWelcomeSplash, setShowWelcomeSplash] = useState(true);
   const [adminPanelOpen, setAdminPanelOpen] = useState(false);
+  const [banCheckTick, setBanCheckTick] = useState(0);
 
   const [createPostOpen, setCreatePostOpen] = useState(false);
   const [createPostInitialMode, setCreatePostInitialMode] = useState<'image' | 'video'>('image');
@@ -122,6 +137,14 @@ function VibeGraNMApp() {
   const [activeLiveViewerId, setActiveLiveViewerId] = useState<string | null>(null);
   const [activeStory, setActiveStory] = useState<StoryItem | null>(null);
   const [detailPostId, setDetailPostId] = useState<string | null>(null);
+
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+
+  useEffect(() => {
+    usersListRef.current = usersList;
+  }, [usersList]);
 
   useEffect(() => {
     soundNotificationsRef.current = preferences.soundNotifications;
@@ -188,6 +211,15 @@ function VibeGraNMApp() {
     const uid = firebaseUser.uid;
     seenActivityToastIdsRef.current = new Set();
     activityHydratedRef.current = false;
+    seenConvVersionsRef.current = new Map();
+    convHydratedRef.current = false;
+
+    try {
+      const savedSeen = localStorage.getItem(`vibegranm_seen_convs_${uid}`);
+      setSeenConvTsMap(savedSeen ? (JSON.parse(savedSeen) as Record<string, number>) : {});
+    } catch {
+      setSeenConvTsMap({});
+    }
 
     const unsubProfile = onSnapshot(
       doc(db, 'users', uid),
@@ -349,6 +381,8 @@ function VibeGraNMApp() {
                   ? `@${freshUnread.actorUsername} comentó: "${freshUnread.snippet}"`
                   : freshUnread.type === 'follow'
                   ? `@${freshUnread.actorUsername} comenzó a seguirte`
+                  : freshUnread.type === 'bot_gift'
+                  ? `@${freshUnread.actorUsername} te regaló ${freshUnread.snippet}`
                   : `@${freshUnread.actorUsername} está EN VIVO: "${freshUnread.snippet}"`;
               try {
                 new Notification('VibeGraNM', {
@@ -367,6 +401,74 @@ function VibeGraNMApp() {
       (error) => handleFirestoreError(error, OperationType.LIST, `users/${uid}/activity`)
     );
 
+    const conversationsQuery = query(
+      collection(db, 'conversations'),
+      where('participants', 'array-contains', uid),
+      limit(30)
+    );
+    const unsubConversations = onSnapshot(
+      conversationsQuery,
+      (snap) => {
+        const items = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<ConversationItem, 'id'>),
+        }));
+        items.sort(
+          (a, b) =>
+            (b.updatedAt?.toMillis?.() ?? 0) - (a.updatedAt?.toMillis?.() ?? 0)
+        );
+
+        if (!convHydratedRef.current) {
+          items.forEach((c) => {
+            seenConvVersionsRef.current.set(c.id, c.updatedAt?.toMillis?.() ?? 0);
+          });
+          convHydratedRef.current = true;
+        } else {
+          for (const c of items) {
+            const ts = c.updatedAt?.toMillis?.() ?? Date.now();
+            const prevTs = seenConvVersionsRef.current.get(c.id) ?? 0;
+            seenConvVersionsRef.current.set(c.id, ts);
+
+            if (ts > prevTs && c.lastSenderId && c.lastSenderId !== uid) {
+              if (soundNotificationsRef.current) {
+                playNotificationChime();
+              }
+              const sender = usersListRef.current.find((u) => u.uid === c.lastSenderId);
+              const senderUsername = sender?.username || 'usuario';
+              const senderAvatar = sender?.avatarUrl || '';
+              const previewText = c.lastMessage || 'Nuevo mensaje';
+
+              if (activeTabRef.current !== 'messages') {
+                setMessageToast({
+                  convId: c.id,
+                  senderUid: c.lastSenderId,
+                  senderUsername,
+                  senderAvatar,
+                  text: previewText,
+                  ts,
+                });
+              }
+
+              if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                try {
+                  new Notification(`@${senderUsername} en VibeGraNM`, {
+                    body: previewText,
+                    icon: OFFICIAL_APP_ICON,
+                  });
+                } catch {
+                  // Ignore browser Notification failures
+                }
+              }
+              break;
+            }
+          }
+        }
+
+        setConversations(items);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'conversations')
+    );
+
     return () => {
       unsubProfile();
       unsubPosts();
@@ -376,6 +478,7 @@ function VibeGraNMApp() {
       unsubSaved();
       unsubLives();
       unsubActivity();
+      unsubConversations();
     };
   }, [authReady, firebaseUser, currentUser?.uid]);
 
@@ -435,6 +538,42 @@ function VibeGraNMApp() {
   const unreadActivityCount = useMemo(
     () => activityItems.filter((a) => !a.read).length,
     [activityItems]
+  );
+
+  const unreadConvIds = useMemo(() => {
+    const next = new Set<string>();
+    if (!currentUser) return next;
+    for (const c of conversations) {
+      if (c.lastSenderId && c.lastSenderId !== currentUser.uid) {
+        const updatedMs = c.updatedAt?.toMillis?.() ?? 0;
+        const seenMs = seenConvTsMap[c.id] ?? 0;
+        if (updatedMs > seenMs) {
+          next.add(c.id);
+        }
+      }
+    }
+    return next;
+  }, [conversations, currentUser, seenConvTsMap]);
+
+  const unreadMessageCount = unreadConvIds.size;
+
+  const markConversationSeen = useCallback(
+    (convId: string) => {
+      if (!currentUser) return;
+      const conv = conversations.find((c) => c.id === convId);
+      const nextTs = Math.max(Date.now(), conv?.updatedAt?.toMillis?.() ?? 0);
+      setSeenConvTsMap((prev) => {
+        if ((prev[convId] ?? 0) >= nextTs) return prev;
+        const next = { ...prev, [convId]: nextTs };
+        try {
+          localStorage.setItem(`vibegranm_seen_convs_${currentUser.uid}`, JSON.stringify(next));
+        } catch {
+          // ignore storage errors
+        }
+        return next;
+      });
+    },
+    [conversations, currentUser]
   );
 
   const detailPost = useMemo(
@@ -576,6 +715,24 @@ function VibeGraNMApp() {
     );
   }
 
+  if (!isMasterAdmin && isUserCurrentlyBanned(currentUser, Date.now() + banCheckTick * 0)) {
+    return (
+      <>
+        {showWelcomeSplash && (
+          <WelcomeSplash
+            soundEnabled={preferences.soundWelcome}
+            onFinish={() => setShowWelcomeSplash(false)}
+          />
+        )}
+        <BannedAccountView
+          profile={currentUser}
+          onSignOut={() => void signOutUser()}
+          onBanExpired={() => setBanCheckTick((prev) => prev + 1)}
+        />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-dvh w-full bg-[#F6F8F9] dark:bg-[#0B0F12] text-slate-900 dark:text-slate-100 flex flex-col">
       {showWelcomeSplash && (
@@ -590,6 +747,15 @@ function VibeGraNMApp() {
         badge={toastActivity ? badgeByUid.get(toastActivity.actorId) : 'none'}
         onSelect={handleOpenActivityNotification}
         onDismiss={handleDismissToast}
+        messageToast={messageToast}
+        messageBadge={messageToast ? badgeByUid.get(messageToast.senderUid) : 'none'}
+        onSelectMessage={(toast) => {
+          setMessageToast(null);
+          setMessagePartnerUid(toast.senderUid);
+          markConversationSeen(toast.convId);
+          setActiveTab('messages');
+        }}
+        onDismissMessage={() => setMessageToast(null)}
       />
 
       {/* Vertical App Top Bar */}
@@ -811,6 +977,9 @@ function VibeGraNMApp() {
             currentUser={currentUser}
             allUsers={usersList}
             initialPartnerUid={messagePartnerUid}
+            conversations={conversations}
+            unreadConvIds={unreadConvIds}
+            onMarkConversationSeen={markConversationSeen}
           />
         )}
 
@@ -893,13 +1062,20 @@ function VibeGraNMApp() {
           <button
             type="button"
             onClick={() => setActiveTab('messages')}
-            className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+            className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
               activeTab === 'messages'
                 ? 'text-teal-700 dark:text-teal-400'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
-            <MessageCircle className="h-5 w-5" />
+            <div className="relative">
+              <MessageCircle className="h-5 w-5" />
+              {unreadMessageCount > 0 && (
+                <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-teal-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                  {unreadMessageCount}
+                </span>
+              )}
+            </div>
             <span className="text-[11px] font-medium">Mensajes</span>
           </button>
           <button

@@ -40,6 +40,7 @@ export const MAX_LIMITS = {
   COMMENT_MAX: 300,
   STORY_CAPTION_MAX: 140,
   MESSAGE_MAX: 500,
+  STICKER_LABEL_MAX: 40,
   MUSIC_TRACK_ID_MAX: 64,
   MUSIC_TITLE_MAX: 80,
   MUSIC_ARTIST_MAX: 60,
@@ -120,9 +121,12 @@ export const WELCOME_VIDEO_SRC = '/assets/aistudio/anima_mi_icono_para_mi_app_co
 
 export const ADMIN_EMAIL = 'yorismarlene180@gmail.com';
 export const ADMIN_DISPLAY_NAME = 'RHAAXGTA';
+export const MAX_BOT_FOLLOWERS_GIFT = 10000;
+export const TEMP_BAN_DAYS = 5;
 
 export type UserRole = 'user' | 'admin';
 export type VerifiedBadgeType = 'none' | 'blue' | 'yellow';
+export type BanStatus = 'none' | 'temp_5d' | 'permanent';
 
 export const GENERATED_GALLERY_ASSETS = {
   logo: OFFICIAL_APP_ICON,
@@ -147,6 +151,9 @@ export interface UserProfile {
   isPublicProfile: boolean;
   role?: UserRole;
   verifiedBadge?: VerifiedBadgeType;
+  banStatus?: BanStatus;
+  banExpiresAt?: Timestamp | null;
+  bannedAt?: Timestamp | null;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -230,6 +237,19 @@ export interface DirectMessageItem {
   id: string;
   senderId: string;
   text: string;
+  stickerUrl?: string;
+  stickerLabel?: string;
+  createdAt?: Timestamp;
+}
+
+export interface UserStickerItem {
+  id: string;
+  ownerId: string;
+  creatorId: string;
+  creatorUsername: string;
+  imageUrl: string;
+  label: string;
+  isFavorite: boolean;
   createdAt?: Timestamp;
 }
 
@@ -239,7 +259,7 @@ export interface ActivityItem {
   actorId: string;
   actorUsername: string;
   actorAvatar: string;
-  type: 'like' | 'comment' | 'follow' | 'live';
+  type: 'like' | 'comment' | 'follow' | 'live' | 'bot_gift';
   postId: string;
   snippet: string;
   read: boolean;
@@ -288,4 +308,15 @@ export function formatRelativeTime(ts?: Timestamp | null): string {
   const diffDay = Math.floor(diffHr / 24);
   if (diffDay < 7) return `Hace ${diffDay} d`;
   return new Date(ms).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
+}
+
+export function isUserCurrentlyBanned(profile?: UserProfile | null, nowMs = Date.now()): boolean {
+  if (!profile) return false;
+  if (profile.role === 'admin') return false;
+  if (profile.banStatus === 'permanent') return true;
+  if (profile.banStatus === 'temp_5d') {
+    const expiresMs = profile.banExpiresAt?.toMillis?.() ?? 0;
+    return expiresMs > nowMs;
+  }
+  return false;
 }

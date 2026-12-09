@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bell, Heart, MessageCircle, Radio, UserPlus } from 'lucide-react';
+import { Bell, Gift, Heart, MessageCircle, Radio, UserPlus } from 'lucide-react';
 import { markActivityRead } from '../services/vibegranmService';
 import { formatRelativeTime, type ActivityItem, type VerifiedBadgeType } from '../types/vibegranm';
 import { Avatar } from './Avatar';
@@ -107,6 +107,7 @@ export function ActivityView({
                     {item.type === 'comment' && `comentó: "${item.snippet}"`}
                     {item.type === 'follow' && 'comenzó a seguirte'}
                     {item.type === 'live' && `está transmitiendo EN VIVO: "${item.snippet}"`}
+                    {item.type === 'bot_gift' && `te regaló ${item.snippet}`}
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     {formatRelativeTime(item.createdAt)}
@@ -118,6 +119,7 @@ export function ActivityView({
                   {item.type === 'comment' && <MessageCircle className="h-4 w-4 text-teal-600" />}
                   {item.type === 'follow' && <UserPlus className="h-4 w-4 text-amber-500" />}
                   {item.type === 'live' && <Radio className="h-4 w-4 text-rose-500" />}
+                  {item.type === 'bot_gift' && <Gift className="h-4 w-4 text-teal-600" />}
                 </span>
               </button>
             </li>

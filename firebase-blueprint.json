@@ -58,6 +58,18 @@
           "type": "string",
           "enum": ["none", "blue", "yellow"]
         },
+        "banStatus": {
+          "type": "string",
+          "enum": ["none", "temp_5d", "permanent"]
+        },
+        "banExpiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "bannedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -437,12 +449,69 @@
           "minLength": 1,
           "maxLength": 500
         },
+        "stickerUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "stickerLabel": {
+          "type": "string",
+          "maxLength": 40
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
         }
       },
       "required": ["senderId", "text", "createdAt"]
+    },
+    "UserSticker": {
+      "title": "UserSticker",
+      "description": "Custom created or favorited sticker saved in a user's collection.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "creatorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "creatorUsername": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 30
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "isFavorite": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "creatorId",
+        "creatorUsername",
+        "imageUrl",
+        "label",
+        "isFavorite",
+        "createdAt"
+      ]
     },
     "ActivityNotification": {
       "title": "ActivityNotification",
@@ -472,7 +541,7 @@
         },
         "type": {
           "type": "string",
-          "enum": ["like", "comment", "follow", "live"]
+          "enum": ["like", "comment", "follow", "live", "bot_gift"]
         },
         "postId": {
           "type": "string",
@@ -626,6 +695,10 @@
     "/users/{userId}/activity/{activityId}": {
       "schema": { "$ref": "#/entities/ActivityNotification" },
       "description": "Notifications received by the user."
+    },
+    "/users/{userId}/stickers/{stickerId}": {
+      "schema": { "$ref": "#/entities/UserSticker" },
+      "description": "Custom created and favorited stickers for direct messaging."
     },
     "/posts/{postId}": {
       "schema": { "$ref": "#/entities/Post" },

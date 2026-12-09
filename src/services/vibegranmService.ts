@@ -10,6 +10,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
@@ -19,12 +20,16 @@ import {
   ADMIN_DISPLAY_NAME,
   ADMIN_EMAIL,
   GENERATED_GALLERY_ASSETS,
+  MAX_BOT_FOLLOWERS_GIFT,
   MAX_LIMITS,
   MIN_LIVE_FOLLOWERS,
   OFFICIAL_APP_ICON,
+  TEMP_BAN_DAYS,
+  type BanStatus,
   type PostItem,
   type StoryVibeTheme,
   type UserProfile,
+  type UserStickerItem,
   type VibeFilterName,
 } from '../types/vibegranm';
 
@@ -50,6 +55,20 @@ function sanitizeTags(tags: string[]): string[] {
     .map((t) => t.replace(/^#/, '').trim().toLowerCase().slice(0, MAX_LIMITS.TAG_LEN_MAX))
     .filter((t) => t.length > 0)
     .slice(0, MAX_LIMITS.TAGS_MAX);
+}
+
+export async function uploadPngDataUrl(dataUrl: string): Promise<string> {
+  const res = await fetch('/api/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dataUrl }),
+  });
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errBody.error || 'Error al subir el sticker.');
+  }
+  const payload = (await res.json()) as { url: string };
+  return payload.url;
 }
 
 export async function uploadImageFile(file: File): Promise<string> {
@@ -370,6 +389,81 @@ export async function setUserVerifiedBadge(
       verifiedBadge: badge,
       updatedAt: serverTimestamp(),
     });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${targetUid}`);
+  }
+}
+
+export async function giftBotFollowers(
+  adminUser: UserProfile,
+  targetUser: UserProfile,
+  rawAmount: number
+): Promise<number> {
+  const amount = Math.floor(Number(rawAmount));
+  if (!Number.isFinite(amount) || amount < 1 || amount > MAX_BOT_FOLLOWERS_GIFT) {
+    throw new Error(`Elige entre 1 y ${MAX_BOT_FOLLOWERS_GIFT.toLocaleString('es-ES')} seguidores.`);
+  }
+
+  const targetRef = doc(db, 'users', targetUser.uid);
+  const actRef = doc(collection(db, 'users', targetUser.uid, 'activity'));
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(targetRef, {
+      followersCount: increment(amount),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(actRef, {
+      recipientId: targetUser.uid,
+      actorId: adminUser.uid,
+      actorUsername: clampString(adminUser.username, MAX_LIMITS.USERNAME_MAX),
+      actorAvatar: clampString(adminUser.avatarUrl, MAX_LIMITS.URL_MAX),
+      type: 'bot_gift',
+      postId: '',
+      snippet: clampString(
+        `+${amount.toLocaleString('es-ES')} seguidores bots regalados`,
+        120
+      ),
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return amount;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${targetUser.uid}`);
+  }
+}
+
+export async function setUserBanStatus(
+  targetUid: string,
+  status: BanStatus
+): Promise<void> {
+  try {
+    if (status === 'temp_5d') {
+      const expiresAt = Timestamp.fromMillis(
+        Date.now() + TEMP_BAN_DAYS * 24 * 60 * 60 * 1000
+      );
+      await updateDoc(doc(db, 'users', targetUid), {
+        banStatus: 'temp_5d',
+        banExpiresAt: expiresAt,
+        bannedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (status === 'permanent') {
+      await updateDoc(doc(db, 'users', targetUid), {
+        banStatus: 'permanent',
+        banExpiresAt: null,
+        bannedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'users', targetUid), {
+        banStatus: 'none',
+        banExpiresAt: null,
+        bannedAt: null,
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${targetUid}`);
   }
@@ -707,39 +801,161 @@ export async function sendDirectMessage(
   senderUid: string,
   recipientUid: string,
   text: string,
-  conversationExists: boolean
+  conversationExists: boolean,
+  sticker?: { url: string; label?: string }
 ): Promise<void> {
-  const cleanText = clampString(text, MAX_LIMITS.MESSAGE_MAX);
+  const cleanStickerUrl = clampString(sticker?.url || '', MAX_LIMITS.URL_MAX);
+  const cleanStickerLabel = clampString(sticker?.label || '', MAX_LIMITS.STICKER_LABEL_MAX);
+  const cleanText = cleanStickerUrl
+    ? cleanStickerLabel || 'Sticker'
+    : clampString(text, MAX_LIMITS.MESSAGE_MAX);
+
   if (!cleanText || senderUid === recipientUid) return;
+
+  const lastMessageSummary = cleanStickerUrl
+    ? cleanStickerLabel
+      ? `Sticker: ${cleanStickerLabel}`
+      : 'Envió un sticker'
+    : cleanText;
 
   const convId = getConversationId(senderUid, recipientUid);
   const convRef = doc(db, 'conversations', convId);
   const msgRef = doc(collection(db, 'conversations', convId, 'messages'));
 
-  try {
+  const buildMessagePayload = () =>
+    cleanStickerUrl
+      ? {
+          senderId: senderUid,
+          text: cleanText,
+          stickerUrl: cleanStickerUrl,
+          stickerLabel: cleanStickerLabel,
+          createdAt: serverTimestamp(),
+        }
+      : {
+          senderId: senderUid,
+          text: cleanText,
+          createdAt: serverTimestamp(),
+        };
+
+  const commitSend = async (useUpdate: boolean) => {
     const batch = writeBatch(db);
-    if (!conversationExists) {
+    if (!useUpdate) {
       batch.set(convRef, {
         participants: [senderUid, recipientUid].sort(),
-        lastMessage: cleanText,
+        lastMessage: lastMessageSummary,
         lastSenderId: senderUid,
         updatedAt: serverTimestamp(),
       });
     } else {
       batch.update(convRef, {
-        lastMessage: cleanText,
+        lastMessage: lastMessageSummary,
         lastSenderId: senderUid,
         updatedAt: serverTimestamp(),
       });
     }
-    batch.set(msgRef, {
-      senderId: senderUid,
-      text: cleanText,
+    batch.set(msgRef, buildMessagePayload());
+    await batch.commit();
+  };
+
+  try {
+    await commitSend(conversationExists);
+  } catch (err) {
+    // Handle concurrent first-message race condition seamlessly
+    try {
+      await commitSend(!conversationExists);
+    } catch (retryErr) {
+      handleFirestoreError(
+        retryErr ?? err,
+        OperationType.WRITE,
+        `conversations/${convId}/messages/${msgRef.id}`
+      );
+    }
+  }
+}
+
+export async function createUserSticker(
+  owner: UserProfile,
+  payload: {
+    imageDataUrl: string;
+    label: string;
+    isFavorite?: boolean;
+  }
+): Promise<UserStickerItem> {
+  const imageUrl = await uploadPngDataUrl(payload.imageDataUrl);
+  const stickerRef = doc(collection(db, 'users', owner.uid, 'stickers'));
+  const cleanLabel = clampString(payload.label || 'Mi sticker', MAX_LIMITS.STICKER_LABEL_MAX);
+  const isFavorite = payload.isFavorite ?? true;
+
+  try {
+    await setDoc(stickerRef, {
+      ownerId: owner.uid,
+      creatorId: owner.uid,
+      creatorUsername: clampString(owner.username, MAX_LIMITS.USERNAME_MAX),
+      imageUrl: clampString(imageUrl, MAX_LIMITS.URL_MAX),
+      label: cleanLabel,
+      isFavorite,
       createdAt: serverTimestamp(),
     });
-    await batch.commit();
+    return {
+      id: stickerRef.id,
+      ownerId: owner.uid,
+      creatorId: owner.uid,
+      creatorUsername: owner.username,
+      imageUrl,
+      label: cleanLabel,
+      isFavorite,
+    };
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `conversations/${convId}/messages/${msgRef.id}`);
+    handleFirestoreError(error, OperationType.CREATE, `users/${owner.uid}/stickers/${stickerRef.id}`);
+  }
+}
+
+export async function saveStickerToFavorites(
+  owner: UserProfile,
+  payload: {
+    imageUrl: string;
+    label?: string;
+    creatorId: string;
+    creatorUsername: string;
+  }
+): Promise<void> {
+  const cleanUrl = clampString(payload.imageUrl, MAX_LIMITS.URL_MAX);
+  if (!cleanUrl) return;
+  const stickerRef = doc(collection(db, 'users', owner.uid, 'stickers'));
+  try {
+    await setDoc(stickerRef, {
+      ownerId: owner.uid,
+      creatorId: clampString(payload.creatorId || owner.uid, 128),
+      creatorUsername: clampString(payload.creatorUsername || owner.username, MAX_LIMITS.USERNAME_MAX),
+      imageUrl: cleanUrl,
+      label: clampString(payload.label || 'Sticker', MAX_LIMITS.STICKER_LABEL_MAX),
+      isFavorite: true,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `users/${owner.uid}/stickers/${stickerRef.id}`);
+  }
+}
+
+export async function toggleStickerFavorite(
+  ownerUid: string,
+  stickerId: string,
+  nextFavorite: boolean
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'users', ownerUid, 'stickers', stickerId), {
+      isFavorite: nextFavorite,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${ownerUid}/stickers/${stickerId}`);
+  }
+}
+
+export async function deleteUserSticker(ownerUid: string, stickerId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'users', ownerUid, 'stickers', stickerId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${ownerUid}/stickers/${stickerId}`);
   }
 }
 
